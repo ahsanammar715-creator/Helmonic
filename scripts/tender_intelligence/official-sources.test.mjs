@@ -4894,7 +4894,7 @@ test("outreach preview selects a verified warm RFI with Glen and produces a whit
   assert.match(receipt.bodyHtml, /width="560" alt="iAcoustics, celebrating 25 years"/);
   assert.match(receipt.bodyHtml, /font-size:19px/);
   assert.match(receipt.bodyHtml, /font-family:&#39;Times New Roman&#39;,Times,serif|font-family:'Times New Roman',Times,serif/);
-  assert.match(receipt.bodyHtml, /background-color:#fff08a !important/);
+  assert.doesNotMatch(receipt.bodyHtml, /background-color:#fff08a !important/);
   assert.match(receipt.bodyHtml, /linkedin\.com\/in\/glen-plunkett-72a89b107/);
   assert.doesNotMatch(`${receipt.subject}\n${receipt.bodyText}`, /—/);
   assert.equal(preview.deliveryEnabled, false);
