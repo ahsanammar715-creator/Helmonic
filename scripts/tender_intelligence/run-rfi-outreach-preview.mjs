@@ -21,6 +21,14 @@ const hydration = await hydrateTenderArtifacts(artifactRoot);
 if (!hydration.enabled || hydration.downloaded === 0) {
   throw new Error("The completed Tender Intelligence ledger could not be hydrated from private storage.");
 }
+const ledger = JSON.parse(await readFile(ledgerPath, "utf8"));
+const ledgerRecords = Array.isArray(ledger) ? ledger : ledger.opportunities ?? [];
+const compatibility = {
+  classificationNoiseRfi: ledgerRecords.filter((record) => record.classification === "noise-related-rfi").length,
+  officialTextEvidence: ledgerRecords.filter((record) => record.evidenceStatus === "official-text").length,
+  partyEmailAvailable: ledgerRecords.filter((record) => (record.parties ?? []).some((party) => party.email)).length,
+  routingEmailAvailable: ledgerRecords.filter((record) => (record.routingEvidence ?? []).some((evidence) => evidence.matchedEmail)).length,
+};
 
 process.env.HELMONIC_OUTREACH_INPUT_PATH = ledgerPath;
 process.env.HELMONIC_OUTREACH_PREVIEW_ROOT = previewRoot;
@@ -37,4 +45,5 @@ console.log(`RFI_OUTREACH_PREVIEW_RECEIPT=${JSON.stringify({
   odooWritesEnabled: false,
   privateAzurePrefix: persistence.prefix,
   counts: preview.counts,
+  compatibility,
 })}`);
