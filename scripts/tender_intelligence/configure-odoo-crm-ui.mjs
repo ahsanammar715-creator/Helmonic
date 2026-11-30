@@ -368,7 +368,34 @@ const leadActions = await call("ir.actions.act_window", "search_read", {
 const targetLeadActions = leadActions.filter((action) => String(action.domain ?? "").includes("'type', '=', 'lead'")
   || String(action.domain ?? "").includes('"type", "=", "lead"')
   || String(action.domain ?? "").includes("type") && String(action.domain ?? "").includes("lead"));
+const newestRfiSort = [
+  "x_classification desc",
+  "x_rfi_received_at desc",
+  "x_rfi_published_at desc",
+  "x_first_seen_at desc",
+  "x_pipeline_priority_rank desc",
+  "x_rfi_response_due_at asc",
+  "id desc",
+];
+const routingUsers = await call("res.users", "search_read", {
+  domain: ["|",
+    ["login", "=ilike", "glen.plunkett@iacoustics.net"],
+    ["login", "=ilike", "eoghan.tyrrell@iacoustics.net"],
+  ],
+  fields: ["id", "name", "login"],
+  limit: 10,
+});
+const personalRfiUsers = [
+  { name: "Glen Plunkett", login: "glen.plunkett@iacoustics.net" },
+  { name: "Eoghan Tyrrell", login: "eoghan.tyrrell@iacoustics.net" },
+].map((expected) => {
+  const matches = routingUsers.filter((user) => String(user.name ?? "").trim().toLowerCase() === expected.name.toLowerCase()
+    || String(user.login ?? "").trim().toLowerCase() === expected.login.toLowerCase());
+  if (matches.length !== 1) throw new Error(`Could not uniquely resolve ${expected.name} for the personal RFI view.`);
+  return matches[0];
+});
 const defaultFilterActions = [];
+const personalFilterActions = [];
 for (const action of targetLeadActions) {
   const filterName = "Helmonic Live RFI Queue";
   const legacyFilterName = "Helmonic Active Lead Queue";
@@ -387,7 +414,7 @@ for (const action of targetLeadActions) {
       ["x_classification", "in", ["noise-related-rfi", "further-information-request"]],
     ]),
     context: JSON.stringify({}),
-    sort: JSON.stringify(["x_pipeline_priority_rank desc", "x_rfi_response_due_at asc"]),
+    sort: JSON.stringify(newestRfiSort),
     is_default: false,
     action_id: action.id,
   };
@@ -399,6 +426,44 @@ for (const action of targetLeadActions) {
     defaultFilterActions.push({ actionId: action.id, filterId, action: "created" });
   } else {
     throw new Error(`More than one Helmonic primary-target filter exists for Leads action ${action.id}.`);
+  }
+
+  for (const user of personalRfiUsers) {
+    const personalFilterName = "My RFIs — Newest First";
+    const existingPersonalFilters = await call("ir.filters", "search_read", {
+      domain: [
+        ["name", "=", personalFilterName],
+        ["model_id", "=", "crm.lead"],
+        ["action_id", "=", action.id],
+        ["user_id", "=", user.id],
+      ],
+      fields: ["id", "name", "domain", "context", "sort", "is_default", "action_id", "user_id"],
+      limit: 2,
+    });
+    const personalFilterValues = {
+      name: personalFilterName,
+      model_id: "crm.lead",
+      domain: JSON.stringify([
+        ["active", "=", true],
+        ["x_helmonic_external_id", "!=", false],
+        ["x_classification", "in", ["noise-related-rfi", "further-information-request"]],
+        ["user_id", "=", user.id],
+      ]),
+      context: JSON.stringify({}),
+      sort: JSON.stringify(newestRfiSort),
+      is_default: true,
+      action_id: action.id,
+      user_id: user.id,
+    };
+    if (existingPersonalFilters.length === 1) {
+      await call("ir.filters", "write", { ids: [existingPersonalFilters[0].id], vals: personalFilterValues });
+      personalFilterActions.push({ actionId: action.id, filterId: existingPersonalFilters[0].id, userId: user.id, action: "updated" });
+    } else if (existingPersonalFilters.length === 0) {
+      const filterId = createdId(await call("ir.filters", "create", { vals_list: [personalFilterValues] }));
+      personalFilterActions.push({ actionId: action.id, filterId, userId: user.id, action: "created" });
+    } else {
+      throw new Error(`More than one personal newest-RFI filter exists for user ${user.id} and Leads action ${action.id}.`);
+    }
   }
 }
 
@@ -419,5 +484,7 @@ console.log(JSON.stringify({
   leadListOrderView: { id: leadListOrderViewId, action: leadListOrderAction, name: leadListOrderViewName },
   leadSearchView: { id: leadSearchViewId, action: leadSearchAction, name: leadSearchViewName },
   defaultFilterActions,
+  personalFilterActions,
+  newestRfiSort,
   verifiedFields: Object.fromEntries(fieldNames.map((name) => [name, verificationFields[name]])),
 }, null, 2));
