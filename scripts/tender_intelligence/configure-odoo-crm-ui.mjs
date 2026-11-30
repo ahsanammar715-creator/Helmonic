@@ -435,9 +435,9 @@ for (const action of targetLeadActions) {
         ["name", "=", personalFilterName],
         ["model_id", "=", "crm.lead"],
         ["action_id", "=", action.id],
-        ["user_id", "=", user.id],
+        ["user_ids", "in", [user.id]],
       ],
-      fields: ["id", "name", "domain", "context", "sort", "is_default", "action_id", "user_id"],
+      fields: ["id", "name", "domain", "context", "sort", "is_default", "action_id", "user_ids"],
       limit: 2,
     });
     const personalFilterValues = {
@@ -453,7 +453,7 @@ for (const action of targetLeadActions) {
       sort: JSON.stringify(newestRfiSort),
       is_default: true,
       action_id: action.id,
-      user_id: user.id,
+      user_ids: [[6, 0, [user.id]]],
     };
     if (existingPersonalFilters.length === 1) {
       await call("ir.filters", "write", { ids: [existingPersonalFilters[0].id], vals: personalFilterValues });
