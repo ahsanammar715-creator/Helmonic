@@ -92,6 +92,13 @@ import {
 import { sendRfiChangeEmail } from "../../src/lib/tender-intelligence/odoo-rfi-email.ts";
 import { sendAzureRfiChangeEmail } from "../../src/lib/tender-intelligence/azure-rfi-email.ts";
 import {
+  buildDetailedRelationshipSummary,
+  buildRfiOutreachPreview,
+  RFI_OUTREACH_DESIGN_LOCK,
+  RFI_OUTREACH_DESIGN_VERSION,
+  rfiOutreachKey,
+} from "../../src/lib/tender-intelligence/rfi-outreach.ts";
+import {
   buildBuildingInfoPageUrl,
   collectBuildingInfoProjects,
   parseBuildingInfoProjects,
@@ -4793,4 +4800,185 @@ test("RFI change email uses Azure Communication Services and waits for confirmed
     senderAddress: "DoNotReply@example.azurecomm.net",
     recipients: "outside@example.com",
   }, client), /not allow-listed/);
+});
+
+function outreachRfi(overrides = {}) {
+  return {
+    id: "outreach-warm-1",
+    crmExternalId: "helmonic-lead:outreach-warm-1",
+    type: "planning-pipeline-lead",
+    sourceSystem: "National Planning Register",
+    sourceRecordId: "NPR-OUTREACH-1",
+    title: "Riverside Offices",
+    description: "The RFI requires a noise impact assessment.",
+    sourceUrl: "https://example.invalid/rfi/1",
+    evidenceStatus: "official-text",
+    evidenceExcerpt: "Submit a noise impact assessment prepared by a suitably qualified acoustic consultant.",
+    classification: "noise-related-rfi",
+    planningAuthority: "Example County Council",
+    projectReference: "REF-2026-100",
+    rfiPublishedAt: "2026-11-30",
+    responseDeadline: "2026-12-20",
+    cpvCodes: [],
+    matchedTerms: ["noise impact assessment", "acoustic consultant"],
+    fitScore: 98,
+    leadQuality: "excellent",
+    leadDisposition: "active",
+    deduplicationStatus: "unique",
+    outreachEligibility: "eligible",
+    routedTo: "Glen",
+    emailRelationshipStatus: "verified-single-owner",
+    emailRelationshipOwner: "Glen",
+    parties: [{ name: "Alex Byrne", role: "agent", email: "alex@example.ie", organisation: "Example Planning Ltd" }],
+    routingEvidence: [{
+      party: "Example Planning Ltd",
+      matchedEntity: "Alex Byrne",
+      matchedEmail: "alex@example.ie",
+      emailSubject: "Harbour Hotel acoustic design review",
+      emailSentAt: "2025-06-12T10:30:00Z",
+      emailContext: "Glen reviewed plant noise controls and agreed the next design submission. From: Old text. The content of this email is confidential.",
+      previousProjects: ["Harbour Hotel acoustic design review"],
+      matchType: "exact-email",
+      evidenceOwners: ["Glen"],
+      evidenceRefs: ["[E:glen:test-100]"],
+    }],
+    historicalProjectMatches: [{
+      title: "Harbour Hotel acoustic design review",
+      relationship: "same-contact",
+      matchedOn: ["Alex Byrne", "Example Planning Ltd"],
+      sourceId: "history-test-1",
+      excerpt: "Previous acoustic design work.",
+    }],
+    ...overrides,
+  };
+}
+
+test("outreach relationship summary names the verified contact, company, previous project and consultant without quoted footer text", () => {
+  const summary = buildDetailedRelationshipSummary(outreachRfi());
+  assert.match(summary, /Alex Byrne at Example Planning Ltd/);
+  assert.match(summary, /Glen Plunkett/);
+  assert.match(summary, /Harbour Hotel acoustic design review/);
+  assert.match(summary, /plant noise controls/);
+  assert.match(summary, /\[E:glen:test-100\]/);
+  assert.doesNotMatch(summary, /From: Old text/);
+  assert.doesNotMatch(summary, /confidential/i);
+});
+
+test("outreach preview selects a verified warm RFI with Glen and produces a white signature, central reply address and no em dash", () => {
+  const preview = buildRfiOutreachPreview([outreachRfi()], [], "2026-11-30T12:00:00Z");
+  assert.equal(preview.designVersion, RFI_OUTREACH_DESIGN_VERSION);
+  assert.deepEqual(RFI_OUTREACH_DESIGN_LOCK, {
+    replyTo: "info@iacoustics.net",
+    signatureFont: "Times New Roman",
+    signatureWidthPx: 900,
+    logoWidthPx: 560,
+    opaqueWhiteBackground: true,
+    boldReplyInstruction: true,
+    includePostscript: true,
+    deliveryDefault: "preview-only",
+  });
+  assert.deepEqual(preview.counts, { input: 1, selected: 1, held: 0, duplicates: 0, warm: 1, newContact: 0 });
+  const receipt = preview.receipts[0];
+  assert.equal(receipt.sender, "Glen");
+  assert.equal(receipt.replyTo, "info@iacoustics.net");
+  assert.match(receipt.bodyText, /We previously worked with Example Planning Ltd on Harbour Hotel acoustic design review/);
+  assert.match(receipt.bodyText, /I was in contact with Alex Byrne during that work/);
+  assert.match(receipt.bodyText, /We have extensive experience in undertaking noise and vibration assessments/);
+  assert.doesNotMatch(receipt.bodyText, /iAcoustics is an established acoustic consultancy/);
+  assert.match(receipt.bodyText, /please reply to this email/);
+  assert.match(receipt.bodyHtml, /<strong>Should you require assistance[\s\S]*please reply to this email/);
+  assert.match(receipt.bodyText, /P\.S\. In addition to planning noise assessments/);
+  assert.match(receipt.bodyHtml, /background:#ffffff/);
+  assert.match(receipt.bodyHtml, /cid:iacoustics-25-logo/);
+  assert.match(receipt.bodyHtml, /width="900" bgcolor="#ffffff"/);
+  assert.match(receipt.bodyHtml, /width="560" alt="iAcoustics, celebrating 25 years"/);
+  assert.match(receipt.bodyHtml, /font-size:19px/);
+  assert.match(receipt.bodyHtml, /font-family:&#39;Times New Roman&#39;,Times,serif|font-family:'Times New Roman',Times,serif/);
+  assert.match(receipt.bodyHtml, /background-color:#fff08a !important/);
+  assert.match(receipt.bodyHtml, /linkedin\.com\/in\/glen-plunkett-72a89b107/);
+  assert.doesNotMatch(`${receipt.subject}\n${receipt.bodyText}`, /—/);
+  assert.equal(preview.deliveryEnabled, false);
+});
+
+test("new contacts use Jim while a verified Eoghan relationship uses Eoghan", () => {
+  const cold = outreachRfi({
+    id: "cold-outreach",
+    crmExternalId: "helmonic-lead:cold-outreach",
+    projectReference: "REF-2026-101",
+    parties: [{ name: "Niamh Kelly", role: "architect", email: "niamh@example.ie", organisation: "Example Architects" }],
+    emailRelationshipStatus: "no-confirmed-match",
+    routingEvidence: [],
+  });
+  const eoghan = outreachRfi({
+    id: "eoghan-outreach",
+    crmExternalId: "helmonic-lead:eoghan-outreach",
+    projectReference: "REF-2026-102",
+    routedTo: "Owen",
+    emailRelationshipOwner: "Owen",
+    routingEvidence: [{
+      ...outreachRfi().routingEvidence[0],
+      evidenceOwners: ["Owen"],
+      evidenceRefs: ["[E:eoghan:test-101]"],
+    }],
+  });
+  const preview = buildRfiOutreachPreview([cold, eoghan]);
+  assert.equal(preview.receipts.find((receipt) => receipt.recordId === "cold-outreach").sender, "Jim");
+  assert.equal(preview.receipts.find((receipt) => receipt.recordId === "eoghan-outreach").sender, "Eoghan");
+});
+
+test("outreach deduplication holds a repeated RFI recipient in the same batch and an already sent history entry", () => {
+  const first = outreachRfi();
+  const repeated = outreachRfi({ id: "same-rfi-other-source", sourceRecordId: "BI-OUTREACH-1", deduplicationStatus: "canonical" });
+  const key = rfiOutreachKey(first, "alex@example.ie");
+  const batchPreview = buildRfiOutreachPreview([first, repeated]);
+  assert.equal(batchPreview.counts.selected, 1);
+  assert.equal(batchPreview.counts.duplicates, 1);
+  assert.match(batchPreview.receipts[1].reason, /RFI already has an initial outreach candidate/);
+
+  const historyPreview = buildRfiOutreachPreview([first], [{ outreachKey: key, recipient: "alex@example.ie", status: "sent" }]);
+  assert.equal(historyPreview.counts.selected, 0);
+  assert.match(historyPreview.receipts[0].reason, /already sent/);
+});
+
+test("one RFI produces only one initial outreach even when another source supplies a different contact", () => {
+  const first = outreachRfi();
+  const secondContact = outreachRfi({
+    id: "same-rfi-second-contact",
+    sourceRecordId: "BI-OUTREACH-SECOND-CONTACT",
+    deduplicationStatus: "canonical",
+    parties: [{ name: "Jamie Doyle", role: "architect", email: "jamie@example.ie", organisation: "Example Planning Ltd" }],
+    emailRelationshipStatus: "no-confirmed-match",
+    routingEvidence: [],
+  });
+  const preview = buildRfiOutreachPreview([first, secondContact]);
+  assert.equal(preview.counts.selected, 1);
+  assert.equal(preview.counts.duplicates, 1);
+  assert.notEqual(preview.receipts[0].outreachKey, rfiOutreachKey(secondContact, "jamie@example.ie"));
+  assert.equal(preview.receipts[0].rfiScopeKey, preview.receipts[1].rfiScopeKey);
+});
+
+test("a later distinct RFI for the same project and contact receives a different outreach key", () => {
+  const first = outreachRfi({ rfiPublishedAt: "2026-11-01" });
+  const later = outreachRfi({ rfiPublishedAt: "2026-11-30" });
+  assert.notEqual(rfiOutreachKey(first, "alex@example.ie"), rfiOutreachKey(later, "alex@example.ie"));
+});
+
+test("outreach preview holds non-acoustic records, missing recipients, source duplicates and unresolved multiple-owner relationships", () => {
+  const nonAcoustic = outreachRfi({ id: "non-acoustic", classification: "further-information-request", matchedTerms: [], evidenceExcerpt: "Landscaping information required." });
+  const noRecipient = outreachRfi({ id: "no-recipient", projectReference: "REF-2026-200", parties: [] });
+  const duplicate = outreachRfi({ id: "source-duplicate", projectReference: "REF-2026-201", deduplicationStatus: "duplicate" });
+  const multiple = outreachRfi({
+    id: "multiple-owners",
+    projectReference: "REF-2026-202",
+    routedTo: "unassigned",
+    emailRelationshipStatus: "verified-multiple-owners",
+    routingEvidence: [{ ...outreachRfi().routingEvidence[0], evidenceOwners: ["Glen", "Owen"] }],
+  });
+  const preview = buildRfiOutreachPreview([nonAcoustic, noRecipient, duplicate, multiple]);
+  assert.equal(preview.counts.selected, 0);
+  assert.equal(preview.counts.held, 3);
+  assert.equal(preview.counts.duplicates, 1);
+  assert.match(preview.receipts.find((receipt) => receipt.recordId === "non-acoustic").reason, /not verified/);
+  assert.match(preview.receipts.find((receipt) => receipt.recordId === "no-recipient").reason, /no verified external recipient/);
+  assert.match(preview.receipts.find((receipt) => receipt.recordId === "multiple-owners").reason, /multiple verified relationship owners/);
 });
