@@ -411,71 +411,87 @@ jobs:
         run: |
           set -euo pipefail
 
-          storage_account="$(az containerapp job show \
+          original_image="$(az containerapp job show \
             --resource-group "$AZURE_RESOURCE_GROUP" \
             --name "$AZURE_JOB_NAME" \
-            --query "properties.template.containers[0].env[?name=='AZURE_TENDER_STORAGE_ACCOUNT'] | [0].value" \
+            --query properties.template.containers[0].image \
             --output tsv)"
-          storage_container="$(az containerapp job show \
-            --resource-group "$AZURE_RESOURCE_GROUP" \
-            --name "$AZURE_JOB_NAME" \
-            --query "properties.template.containers[0].env[?name=='AZURE_TENDER_STORAGE_CONTAINER'] | [0].value" \
-            --output tsv)"
-          storage_namespace="$(az containerapp job show \
-            --resource-group "$AZURE_RESOURCE_GROUP" \
-            --name "$AZURE_JOB_NAME" \
-            --query "properties.template.containers[0].env[?name=='HELMONIC_TENDER_BLOB_NAMESPACE'] | [0].value" \
-            --output tsv)"
+          restore_safe_recurring_mode() {
+            az containerapp job update \
+              --resource-group "$AZURE_RESOURCE_GROUP" \
+              --name "$AZURE_JOB_NAME" \
+              --image "$original_image" \
+              --set-env-vars \
+                HELMONIC_SCHEDULE_GUARD_ENABLED=true \
+                NODE_OPTIONS=--experimental-strip-types \
+              --command node \
+              --args scripts/tender_intelligence/run-daily-automation.mjs \
+              --only-show-errors >/dev/null
+          }
+          trap restore_safe_recurring_mode EXIT
 
-          storage_namespace="${storage_namespace#/}"
-          storage_namespace="${storage_namespace%/}"
-          if [[ -n "$storage_namespace" ]]; then
-            ledger_blob="$storage_namespace/document-proven/confirmed-ledger.json"
-            preview_prefix="$storage_namespace/rfi-outreach-preview/${{ github.run_id }}"
-          else
-            ledger_blob="document-proven/confirmed-ledger.json"
-            preview_prefix="rfi-outreach-preview/${{ github.run_id }}"
+          running_execution="$(az containerapp job execution list \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --name "$AZURE_JOB_NAME" \
+            --query "[?properties.status=='Running'].name | [0]" \
+            --output tsv 2>/dev/null || true)"
+          if [[ -n "$running_execution" ]]; then
+            echo "Refusing to start the preview while $running_execution is running." >&2
+            exit 1
           fi
 
-          ledger_path="$RUNNER_TEMP/confirmed-ledger.json"
-          preview_root="$RUNNER_TEMP/rfi-outreach-preview"
-          az storage blob download \
-            --auth-mode login \
-            --account-name "$storage_account" \
-            --container-name "$storage_container" \
-            --name "$ledger_blob" \
-            --file "$ledger_path" \
-            --overwrite true \
+          az containerapp job update \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --name "$AZURE_JOB_NAME" \
+            --image "$ACR_LOGIN_SERVER/$IMAGE_REPOSITORY:${{ github.sha }}" \
+            --set-env-vars \
+              HELMONIC_OUTREACH_PREVIEW_RUN_ID=${{ github.run_id }} \
+              HELMONIC_SCHEDULE_GUARD_ENABLED=false \
+              NODE_OPTIONS=--experimental-strip-types \
+            --command node \
+            --args scripts/tender_intelligence/run-rfi-outreach-preview.mjs \
             --only-show-errors >/dev/null
 
-          HELMONIC_OUTREACH_INPUT_PATH="$ledger_path" \
-          HELMONIC_OUTREACH_PREVIEW_ROOT="$preview_root" \
-          npm run preview:rfi-outreach
+          execution_name="$(az containerapp job start \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --name "$AZURE_JOB_NAME" \
+            --query name \
+            --output tsv)"
+          status=""
+          for attempt in {1..40}; do
+            status="$(az containerapp job execution show \
+              --resource-group "$AZURE_RESOURCE_GROUP" \
+              --name "$AZURE_JOB_NAME" \
+              --job-execution-name "$execution_name" \
+              --query properties.status \
+              --output tsv 2>/dev/null || true)"
+            case "$status" in
+              Succeeded|Failed) break ;;
+              *) sleep 15 ;;
+            esac
+          done
 
-          test -s "$preview_root/latest.html"
-          test -s "$preview_root/latest.json"
-          test -s "$preview_root/latest.csv"
+          container_name="$(az containerapp job show \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --name "$AZURE_JOB_NAME" \
+            --query properties.template.containers[0].name \
+            --output tsv)"
+          preview_logs="$(az containerapp job logs show \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --name "$AZURE_JOB_NAME" \
+            --execution "$execution_name" \
+            --container "$container_name" \
+            --format text \
+            --tail 100 2>&1 || true)"
+          printf '%s\n' "$preview_logs"
 
-          az storage blob upload-batch \
-            --auth-mode login \
-            --account-name "$storage_account" \
-            --destination "$storage_container" \
-            --destination-path "$preview_prefix" \
-            --source "$preview_root" \
-            --overwrite true \
-            --only-show-errors >/dev/null
-
-          node --input-type=module - "$preview_root/latest.json" "$preview_prefix" <<'NODE'
-          import { readFile } from "node:fs/promises";
-          const [previewPath, prefix] = process.argv.slice(2);
-          const preview = JSON.parse(await readFile(previewPath, "utf8"));
-          console.log(`RFI_OUTREACH_PREVIEW_RECEIPT=${JSON.stringify({
-            deliveryEnabled: false,
-            odooWritesEnabled: false,
-            privateAzurePrefix: prefix,
-            counts: preview.counts,
-          })}`);
-          NODE
+          [[ "$status" == "Succeeded" ]] || {
+            echo "The private outreach preview ended with status ${status:-unknown}." >&2
+            exit 1
+          }
+          grep -F 'RFI_OUTREACH_PREVIEW_RECEIPT=' <<<"$preview_logs" >/dev/null
+          grep -F '"deliveryEnabled":false' <<<"$preview_logs" >/dev/null
+          grep -F '"odooWritesEnabled":false' <<<"$preview_logs" >/dev/null
 
       - name: Publish the approved daily worker and prove one complete run
         if: >-

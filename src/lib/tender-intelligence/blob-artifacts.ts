@@ -242,6 +242,27 @@ export async function persistTenderArtifacts(artifactRoot: string, runId: string
   return { enabled: true, uploaded };
 }
 
+export async function persistRfiOutreachPreview(artifactRoot: string, runId: string) {
+  const config = configuration();
+  if (!config) return { enabled: false, uploaded: 0, prefix: undefined };
+  const token = await accessToken(config);
+  const namespace = blobNamespace();
+  const relativeRoot = "rfi-outreach-preview";
+  const files = ["latest.html", "latest.json", "latest.csv"] as const;
+  let uploaded = 0;
+  for (const name of files) {
+    const localPath = path.join(artifactRoot, relativeRoot, name);
+    await uploadFile(config, token, localPath, `${namespace}${relativeRoot}/${runId}/${name}`);
+    await uploadFile(config, token, localPath, `${namespace}${relativeRoot}/latest/${name}`);
+    uploaded += 2;
+  }
+  return {
+    enabled: true,
+    uploaded,
+    prefix: `${namespace}${relativeRoot}/${runId}`,
+  };
+}
+
 /** Persist only the repaired health receipt, both as an audit copy and current. */
 export async function persistTenderHealthReceipt(artifactRoot: string, runId: string) {
   const config = configuration();
