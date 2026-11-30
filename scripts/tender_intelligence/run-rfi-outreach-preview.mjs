@@ -6,6 +6,7 @@ import {
   hydrateTenderArtifacts,
   persistRfiOutreachPreview,
 } from "../../src/lib/tender-intelligence/blob-artifacts.ts";
+import { hasConfirmedCurrentAcousticEvidence } from "../../src/lib/tender-intelligence/acoustic-evidence-guard.ts";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDirectory, "../..");
@@ -23,11 +24,18 @@ if (!hydration.enabled || hydration.downloaded === 0) {
 }
 const ledger = JSON.parse(await readFile(ledgerPath, "utf8"));
 const ledgerRecords = Array.isArray(ledger) ? ledger : ledger.opportunities ?? [];
+const noiseRfiRecords = ledgerRecords.filter((record) => record.classification === "noise-related-rfi");
+const confirmedNoiseRfiRecords = noiseRfiRecords.filter(hasConfirmedCurrentAcousticEvidence);
+const hasPartyEmail = (record) => (record.parties ?? []).some((party) => party.email);
+const hasRoutingEmail = (record) => (record.routingEvidence ?? []).some((evidence) => evidence.matchedEmail);
 const compatibility = {
-  classificationNoiseRfi: ledgerRecords.filter((record) => record.classification === "noise-related-rfi").length,
+  classificationNoiseRfi: noiseRfiRecords.length,
+  confirmedNoiseRfi: confirmedNoiseRfiRecords.length,
+  confirmedNoiseRfiWithPartyEmail: confirmedNoiseRfiRecords.filter(hasPartyEmail).length,
+  confirmedNoiseRfiWithRoutingEmail: confirmedNoiseRfiRecords.filter(hasRoutingEmail).length,
   officialTextEvidence: ledgerRecords.filter((record) => record.evidenceStatus === "official-text").length,
-  partyEmailAvailable: ledgerRecords.filter((record) => (record.parties ?? []).some((party) => party.email)).length,
-  routingEmailAvailable: ledgerRecords.filter((record) => (record.routingEvidence ?? []).some((evidence) => evidence.matchedEmail)).length,
+  partyEmailAvailable: ledgerRecords.filter(hasPartyEmail).length,
+  routingEmailAvailable: ledgerRecords.filter(hasRoutingEmail).length,
 };
 
 process.env.HELMONIC_OUTREACH_INPUT_PATH = ledgerPath;
